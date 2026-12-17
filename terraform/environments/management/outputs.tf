@@ -32,3 +32,13 @@ output "account_ids" {
   description = "Map of organization member account names to IDs."
   value       = module.organization.account_ids
 }
+
+output "scp_policy_ids" {
+  description = "Map of deployed Service Control Policy IDs."
+  value       = module.scp.policy_ids
+}
+
+output "scp_attachment_ids" {
+  description = "Map of SCP attachment IDs on the Workloads OU."
+  value       = module.scp.attachment_ids
+}
