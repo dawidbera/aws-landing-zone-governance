@@ -1,1 +1,5 @@
-# Management account landing zone root composition (populated across Milestones 2-5).
+module "organization" {
+  source = "../../modules/organization"
+
+  organization_name = var.project_name
+}

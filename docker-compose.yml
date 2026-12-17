@@ -1,12 +1,12 @@
+name: project11-governance
+
 services:
   localstack:
     image: localstack/localstack:3.8
     container_name: project11-localstack
-    ports:
-      - "4566:4566"
     environment:
-      # Enable only the AWS services needed by the governance landing zone
-      - SERVICES=organizations,cloudtrail,s3,sns,sqs,budgets,config,sts,iam,kms
+      # LocalStack Community serves core storage, identity, messaging, KMS, and Config
+      - SERVICES=s3,sns,sqs,config,sts,iam,kms
       - AWS_DEFAULT_REGION=us-east-1
       - DEBUG=0
       - EAGER_SERVICE_LOADING=1
@@ -18,6 +18,44 @@ services:
       timeout: 5s
       retries: 24
       start_period: 5s
+
+  moto:
+    image: motoserver/moto:5.0.16
+    container_name: project11-moto
+    environment:
+      - MOTO_PORT=5000
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/moto-api/')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 3s
+
+  gateway:
+    image: python:3.12-slim
+    container_name: project11-gateway
+    depends_on:
+      localstack:
+        condition: service_healthy
+      moto:
+        condition: service_healthy
+    ports:
+      - "4566:4566"
+    environment:
+      - LOCALSTACK_HOST=localstack
+      - LOCALSTACK_PORT=4566
+      - MOTO_HOST=moto
+      - MOTO_PORT=5000
+      - GATEWAY_PORT=4566
+    volumes:
+      - ./gateway:/app:ro
+    command: ["python3", "/app/server.py"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4566/_localstack/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 2s
 
 volumes:
   localstack_data:
