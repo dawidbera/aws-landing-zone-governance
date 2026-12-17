@@ -47,6 +47,7 @@ TARGET_SERVICE_MAP = {
 
 STATE_LOCK = threading.Lock()
 TRAILS: dict[str, dict] = {}
+TRAILS_SYNCED = False
 EVALUATIONS: dict[str, list[dict]] = {}
 
 
@@ -114,8 +115,76 @@ def ensure_moto_bucket(bucket_name: str) -> None:
     )
 
 
+def _normalize_trail_name(name: str) -> str:
+    """Extract plain trail name when Terraform passes a CloudTrail ARN."""
+    if ":trail/" in name:
+        return name.split(":trail/", 1)[1]
+    return name
+
+
+def _sync_trails_from_moto() -> None:
+    """Populate TRAILS once from Moto if the gateway restarted after trail creation."""
+    global TRAILS_SYNCED
+    auth_header = "AWS4-HMAC-SHA256 Credential=test/20261217/us-east-1/cloudtrail/aws4_request"
+    try:
+        status, _, resp_body = forward_http(
+            MOTO_HOST,
+            MOTO_PORT,
+            "POST",
+            "/",
+            {
+                "Content-Type": "application/x-amz-json-1.1",
+                "X-Amz-Target": "CloudTrail_20131101.DescribeTrails",
+                "Authorization": auth_header,
+            },
+            b"{}",
+        )
+        with STATE_LOCK:
+            TRAILS_SYNCED = True
+        if status != 200 or not resp_body:
+            return
+        trails = json.loads(resp_body.decode("utf-8")).get("trailList", [])
+        for trail in trails:
+            t_name = trail.get("Name")
+            if not t_name:
+                continue
+            st_status, _, st_body = forward_http(
+                MOTO_HOST,
+                MOTO_PORT,
+                "POST",
+                "/",
+                {
+                    "Content-Type": "application/x-amz-json-1.1",
+                    "X-Amz-Target": "CloudTrail_20131101.GetTrailStatus",
+                    "Authorization": auth_header,
+                },
+                json.dumps({"Name": t_name}).encode("utf-8"),
+            )
+            is_logging = False
+            if st_status == 200 and st_body:
+                is_logging = bool(json.loads(st_body.decode("utf-8")).get("IsLogging"))
+            with STATE_LOCK:
+                TRAILS.setdefault(
+                    t_name,
+                    {
+                        "s3_bucket": trail.get("S3BucketName", ""),
+                        "s3_key_prefix": trail.get("S3KeyPrefix", ""),
+                        "kms_key_id": trail.get("KmsKeyId", ""),
+                        "is_logging": is_logging,
+                    },
+                )
+    except Exception:
+        with STATE_LOCK:
+            TRAILS_SYNCED = True
+
+
 def deliver_cloudtrail_event(service: str, region: str, action: str, method: str, path: str) -> None:
     """Write a gzipped CloudTrail log file to LocalStack S3 for every active trail."""
+    with STATE_LOCK:
+        needs_sync = not TRAILS and not TRAILS_SYNCED
+    if needs_sync:
+        _sync_trails_from_moto()
+
     with STATE_LOCK:
         active_trails = [dict(t) for t in TRAILS.values() if t.get("is_logging") and t.get("s3_bucket")]
 
@@ -443,10 +512,14 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if service == "config" and self._handle_config_evaluation(action, req_headers, body):
             return
 
-        if service == "cloudtrail" and action in {"CreateTrail", "UpdateTrail"} and body:
+        if service == "cloudtrail" and body:
             try:
                 ct_req = json.loads(body.decode("utf-8"))
-                ensure_moto_bucket(ct_req.get("S3BucketName", ""))
+                if action in {"CreateTrail", "UpdateTrail"}:
+                    ensure_moto_bucket(ct_req.get("S3BucketName", ""))
+                elif action in {"StartLogging", "StopLogging", "DeleteTrail"} and ct_req.get("Name"):
+                    ct_req["Name"] = _normalize_trail_name(ct_req["Name"])
+                    body = json.dumps(ct_req).encode("utf-8")
             except json.JSONDecodeError:
                 pass
 
@@ -480,6 +553,7 @@ class GatewayHandler(BaseHTTPRequestHandler):
         name = payload.get("Name")
         if not name:
             return
+        name = _normalize_trail_name(name)
         with STATE_LOCK:
             if action in {"CreateTrail", "UpdateTrail"}:
                 entry = TRAILS.setdefault(name, {"is_logging": False})
