@@ -1,0 +1,23 @@
+services:
+  localstack:
+    image: localstack/localstack:3.8
+    container_name: project11-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      # Enable only the AWS services needed by the governance landing zone
+      - SERVICES=organizations,cloudtrail,s3,sns,sqs,budgets,config,sts,iam,kms
+      - AWS_DEFAULT_REGION=us-east-1
+      - DEBUG=0
+      - EAGER_SERVICE_LOADING=1
+    volumes:
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+
+volumes:
+  localstack_data:
