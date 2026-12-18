@@ -49,7 +49,7 @@ test:
 
 lint: fmt validate
 	@if command -v trivy >/dev/null 2>&1; then \
-		trivy config --severity HIGH,CRITICAL $(TF_DIR); \
+		trivy config --severity HIGH,CRITICAL --exit-code 1 $(TF_DIR); \
 	else \
 		echo "trivy not installed; skipping security scan."; \
 	fi

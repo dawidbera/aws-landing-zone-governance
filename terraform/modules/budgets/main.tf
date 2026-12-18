@@ -1,8 +1,54 @@
 data "aws_caller_identity" "current" {}
 
+data "aws_partition" "current" {}
+
+data "aws_iam_policy_document" "kms_budget_alerts" {
+  statement {
+    sid       = "EnableRootKeyAdministration"
+    effect    = "Allow"
+    actions   = ["kms:*"]
+    resources = ["*"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root"]
+    }
+  }
+
+  statement {
+    sid    = "AllowBudgetsAndSnsUseOfKey"
+    effect = "Allow"
+    actions = [
+      "kms:Decrypt",
+      "kms:GenerateDataKey*",
+    ]
+    resources = ["*"]
+
+    principals {
+      type = "Service"
+      identifiers = [
+        "budgets.amazonaws.com",
+        "sns.amazonaws.com",
+      ]
+    }
+  }
+}
+
+resource "aws_kms_key" "budget_alerts" {
+  description             = "CMK for encrypting FinOps AWS Budgets SNS alert topic"
+  deletion_window_in_days = 7
+  enable_key_rotation     = true
+  policy                  = data.aws_iam_policy_document.kms_budget_alerts.json
+}
+
+resource "aws_kms_alias" "budget_alerts" {
+  name          = "alias/finops-budget-alerts"
+  target_key_id = aws_kms_key.budget_alerts.key_id
+}
+
 resource "aws_sns_topic" "budget_alerts" {
   name              = var.sns_topic_name
-  kms_master_key_id = "alias/aws/sns"
+  kms_master_key_id = aws_kms_key.budget_alerts.arn
 }
 
 data "aws_iam_policy_document" "budget_alerts_topic_policy" {
