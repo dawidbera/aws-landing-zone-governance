@@ -9,3 +9,7 @@ module "scp" {
 
   target_ou_id = module.organization.workloads_ou_id
 }
+
+module "budgets" {
+  source = "../../modules/budgets"
+}

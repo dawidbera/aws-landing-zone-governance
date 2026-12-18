@@ -49,6 +49,20 @@ STATE_LOCK = threading.Lock()
 TRAILS: dict[str, dict] = {}
 TRAILS_SYNCED = False
 EVALUATIONS: dict[str, list[dict]] = {}
+BUDGET_SUBSCRIBERS: dict[tuple, list[dict]] = {}
+BUDGET_TAGS: dict[str, dict[str, str]] = {}
+
+
+def _budget_notif_key(account_id: str, budget_name: str, notif: dict) -> tuple:
+    """Build a normalized lookup key for budget notification subscribers."""
+    return (
+        account_id,
+        budget_name,
+        notif.get("NotificationType", ""),
+        notif.get("ComparisonOperator", ""),
+        float(notif.get("Threshold", 0)),
+        notif.get("ThresholdType", ""),
+    )
 
 
 def detect_service_and_region(headers, path: str) -> tuple[str, str]:
@@ -512,6 +526,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
         if service == "config" and self._handle_config_evaluation(action, req_headers, body):
             return
 
+        if service == "budgets" and self._handle_budgets_extensions(action, body):
+            return
+
         if service == "cloudtrail" and body:
             try:
                 ct_req = json.loads(body.decode("utf-8"))
@@ -535,6 +552,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         if service == "cloudtrail" and 200 <= status < 300:
             self._update_trail_state(action, body)
+        elif service == "budgets" and 200 <= status < 300:
+            self._update_budget_state(action, body)
 
         is_mutating = self.command in {"POST", "PUT", "DELETE", "PATCH"}
         is_read_query = action.startswith(("Describe", "List", "Get", "Lookup"))
@@ -542,6 +561,87 @@ class GatewayHandler(BaseHTTPRequestHandler):
             deliver_cloudtrail_event(service, region, action, self.command, self.path)
 
         self._write_response(status, resp_headers, resp_body)
+
+    def _handle_budgets_extensions(self, action: str, body: bytes) -> bool:
+        """Handle AWS Budgets endpoints unimplemented in Moto 5.0 (subscribers & tags)."""
+        if action not in {
+            "DescribeSubscribersForNotification",
+            "ListTagsForResource",
+            "TagResource",
+            "UntagResource",
+        }:
+            return False
+        payload = json.loads(body.decode("utf-8")) if body else {}
+        if action == "DescribeSubscribersForNotification":
+            key = _budget_notif_key(
+                payload.get("AccountId", ACCOUNT_ID),
+                payload.get("BudgetName", ""),
+                payload.get("Notification", {}),
+            )
+            with STATE_LOCK:
+                subs = list(BUDGET_SUBSCRIBERS.get(key, []))
+            self._send_json(200, {"Subscribers": subs, "NextToken": None})
+            return True
+        if action == "ListTagsForResource":
+            arn = payload.get("ResourceARN", "")
+            with STATE_LOCK:
+                tags = [{"Key": k, "Value": v} for k, v in BUDGET_TAGS.get(arn, {}).items()]
+            self._send_json(200, {"ResourceTags": tags})
+            return True
+        if action == "TagResource":
+            arn = payload.get("ResourceARN", "")
+            with STATE_LOCK:
+                tag_map = BUDGET_TAGS.setdefault(arn, {})
+                for item in payload.get("ResourceTags", []):
+                    tag_map[item["Key"]] = item["Value"]
+            self._send_json(200, {})
+            return True
+        if action == "UntagResource":
+            arn = payload.get("ResourceARN", "")
+            with STATE_LOCK:
+                tag_map = BUDGET_TAGS.get(arn, {})
+                for key in payload.get("ResourceTagKeys", []):
+                    tag_map.pop(key, None)
+            self._send_json(200, {})
+            return True
+        return False
+
+    def _update_budget_state(self, action: str, body: bytes) -> None:
+        if not body:
+            return
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except json.JSONDecodeError:
+            return
+        account_id = payload.get("AccountId", ACCOUNT_ID)
+        if action == "CreateBudget":
+            budget_name = payload.get("Budget", {}).get("BudgetName", "")
+            arn = f"arn:aws:budgets::{account_id}:budget/{budget_name}"
+            with STATE_LOCK:
+                for entry in payload.get("NotificationsWithSubscribers", []):
+                    key = _budget_notif_key(account_id, budget_name, entry.get("Notification", {}))
+                    BUDGET_SUBSCRIBERS[key] = list(entry.get("Subscribers", []))
+                if "ResourceTags" in payload:
+                    BUDGET_TAGS[arn] = {
+                        item["Key"]: item["Value"] for item in payload.get("ResourceTags", [])
+                    }
+        elif action == "CreateNotification":
+            budget_name = payload.get("BudgetName", "")
+            key = _budget_notif_key(account_id, budget_name, payload.get("Notification", {}))
+            with STATE_LOCK:
+                BUDGET_SUBSCRIBERS[key] = list(payload.get("Subscribers", []))
+        elif action == "DeleteNotification":
+            budget_name = payload.get("BudgetName", "")
+            key = _budget_notif_key(account_id, budget_name, payload.get("Notification", {}))
+            with STATE_LOCK:
+                BUDGET_SUBSCRIBERS.pop(key, None)
+        elif action == "DeleteBudget":
+            budget_name = payload.get("BudgetName", "")
+            arn = f"arn:aws:budgets::{account_id}:budget/{budget_name}"
+            with STATE_LOCK:
+                for key in [k for k in BUDGET_SUBSCRIBERS if k[0] == account_id and k[1] == budget_name]:
+                    BUDGET_SUBSCRIBERS.pop(key, None)
+                BUDGET_TAGS.pop(arn, None)
 
     def _update_trail_state(self, action: str, body: bytes) -> None:
         if not body:

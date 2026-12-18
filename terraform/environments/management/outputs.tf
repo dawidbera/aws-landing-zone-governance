@@ -42,3 +42,23 @@ output "scp_attachment_ids" {
   description = "Map of SCP attachment IDs on the Workloads OU."
   value       = module.scp.attachment_ids
 }
+
+output "budget_name" {
+  description = "Monthly FinOps AWS Budget name."
+  value       = module.budgets.budget_name
+}
+
+output "budget_arn" {
+  description = "Monthly FinOps AWS Budget ARN."
+  value       = module.budgets.budget_arn
+}
+
+output "budget_sns_topic_arn" {
+  description = "SNS topic ARN for budget threshold alerts."
+  value       = module.budgets.sns_topic_arn
+}
+
+output "budget_sqs_queue_url" {
+  description = "SQS alert log queue URL subscribed to budget notifications."
+  value       = module.budgets.sqs_queue_url
+}
