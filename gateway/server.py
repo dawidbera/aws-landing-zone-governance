@@ -271,9 +271,18 @@ def extract_action(service: str, headers, method: str, path: str, body: bytes) -
     return f"{method}_{service}".upper()
 
 
+def _s3_auth_headers() -> dict[str, str]:
+    """Return synthetic SigV4 Authorization header so LocalStack routes to S3."""
+    return {
+        "Authorization": "AWS4-HMAC-SHA256 Credential=test/20261217/us-east-1/s3/aws4_request"
+    }
+
+
 def list_localstack_buckets() -> list[str]:
     """Return S3 bucket names currently present in LocalStack."""
-    status, _, body = forward_http(LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", "/", {}, b"")
+    status, _, body = forward_http(
+        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", "/", _s3_auth_headers(), b""
+    )
     if status != 200 or not body:
         return []
     root = ET.fromstring(body)
@@ -285,8 +294,9 @@ def list_localstack_buckets() -> list[str]:
 
 def is_bucket_public_read(bucket: str) -> tuple[bool, str]:
     """Evaluate S3_BUCKET_PUBLIC_READ_PROHIBITED against LocalStack S3 bucket state."""
+    s3_headers = _s3_auth_headers()
     pab_status, _, pab_body = forward_http(
-        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?publicAccessBlock", {}, b""
+        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?publicAccessBlock", s3_headers, b""
     )
     ignore_public_acls = False
     restrict_public_buckets = False
@@ -301,7 +311,7 @@ def is_bucket_public_read(bucket: str) -> tuple[bool, str]:
         )
 
     acl_status, _, acl_body = forward_http(
-        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?acl", {}, b""
+        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?acl", s3_headers, b""
     )
     if acl_status == 200 and acl_body and not ignore_public_acls:
         root = ET.fromstring(acl_body)
@@ -317,7 +327,7 @@ def is_bucket_public_read(bucket: str) -> tuple[bool, str]:
                 return True, f"Bucket ACL grants {perm} to {uri.rsplit('/', 1)[-1]}."
 
     pol_status, _, pol_body = forward_http(
-        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?policy", {}, b""
+        LOCALSTACK_HOST, LOCALSTACK_PORT, "GET", f"/{bucket}?policy", s3_headers, b""
     )
     if pol_status == 200 and pol_body and not restrict_public_buckets:
         try:
